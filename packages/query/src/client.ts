@@ -21,6 +21,7 @@ import {
   getAngularObjectParamStrategies,
   getAngularHeadersExpression,
   getArrayResponseSchema,
+  getHttpClientOptions,
   getIsBodyVerb,
   getQueryParamsEncoding,
   getSchemaOutputTypeRef,
@@ -33,6 +34,7 @@ import {
   getSchemaLibrary,
   getStandardSchemaLibrary,
   resolveStandardSchema,
+  isFetchBasedHttpClient,
   isOperationInTagBucket,
   isSyntheticDefaultImportsAllow,
   OutputHttpClient,
@@ -697,13 +699,11 @@ export const getQueryArgumentsRequestType = (
     omitLockedRequestOptions(type, lockedRequestOptions);
 
   if (!mutator) {
-    if (httpClient === OutputHttpClient.AXIOS) {
-      return `axios?: ${omitLocked('AxiosRequestConfig')}`;
-    }
-    if (httpClient === OutputHttpClient.FETCH && useRuntimeFetcher) {
-      return `fetch?: ${omitLocked('RequestInit')}, fetcher?: typeof globalThis.fetch`;
-    }
-    return `fetch?: ${omitLocked('RequestInit')}`;
+    const { name, type } = getHttpClientOptions(httpClient);
+    const requestType = `${name}?: ${omitLocked(type)}`;
+    return httpClient === OutputHttpClient.FETCH && useRuntimeFetcher
+      ? `${requestType}, fetcher?: typeof globalThis.fetch`
+      : requestType;
   }
 
   if (mutator.hasSecondArg && !mutator.isHook) {
@@ -747,8 +747,7 @@ export const getQueryOptions = ({
   const signalProp = hasSignalParam ? `signal: ${signalVar}` : 'signal';
 
   if (!mutator && isRequestOptions) {
-    const options =
-      httpClient === OutputHttpClient.AXIOS ? 'axiosOptions' : 'fetchOptions';
+    const options = `${getHttpClientOptions(httpClient).name}Options`;
     const passesFetcher =
       httpClient === OutputHttpClient.FETCH && useRuntimeFetcher;
     const fetcherArg = passesFetcher && !fetcherInOptions ? ', fetcherFn' : '';
@@ -825,12 +824,10 @@ export const getHookOptions = ({
   let value = 'const {query: queryOptions';
 
   if (!mutator) {
-    if (httpClient === OutputHttpClient.AXIOS) {
-      value += ', axios: axiosOptions';
-    } else if (httpClient === OutputHttpClient.FETCH && useRuntimeFetcher) {
-      value += ', fetch: fetchOptions, fetcher: fetcherFn';
-    } else {
-      value += ', fetch: fetchOptions';
+    const { name } = getHttpClientOptions(httpClient);
+    value += `, ${name}: ${name}Options`;
+    if (httpClient === OutputHttpClient.FETCH && useRuntimeFetcher) {
+      value += ', fetcher: fetcherFn';
     }
   }
 
@@ -870,7 +867,7 @@ export const getQueryErrorType = (
 
   if (mutator) {
     const errorTypeArgument =
-      httpClient === OutputHttpClient.FETCH && includeHttpErrorResponse
+      isFetchBasedHttpClient(httpClient) && includeHttpErrorResponse
         ? response.types.errors.length > 0
           ? `${operationName}ResponseError`
           : 'never'
@@ -882,6 +879,10 @@ export const getQueryErrorType = (
 
   if (httpClient === OutputHttpClient.AXIOS) {
     return `AxiosError<${errorsType}>`;
+  }
+
+  if (httpClient === OutputHttpClient.KY) {
+    return `KyRequestError<${errorsType}>`;
   }
 
   // With `forceSuccessResponse`, the fetch client narrows its return type to
@@ -911,10 +912,8 @@ export const getHooksOptionImplementation = (
     httpClient === OutputHttpClient.FETCH && useRuntimeFetcher
       ? ', fetcher: fetcherFn'
       : '';
-  const options =
-    httpClient === OutputHttpClient.AXIOS
-      ? ', axios: axiosOptions'
-      : `, fetch: fetchOptions${fetcherOption}`;
+  const { name } = getHttpClientOptions(httpClient);
+  const options = `, ${name}: ${name}Options${fetcherOption}`;
 
   return isRequestOptions
     ? `const mutationKey = ${mutationKeyFnName}();
@@ -928,7 +927,7 @@ const {mutation: mutationOptions${
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }${mutator?.hasSecondArg ? ', request: undefined' : ''}${mutator ? '' : httpClient === OutputHttpClient.AXIOS ? ', axios: undefined' : ', fetch: undefined'}};`
+      : {mutation: { mutationKey, }${mutator?.hasSecondArg ? ', request: undefined' : ''}${mutator ? '' : `, ${name}: undefined`}};`
     : '';
 };
 
@@ -942,11 +941,9 @@ export const getMutationRequestArgs = (
   const passesFetcher =
     httpClient === OutputHttpClient.FETCH && useRuntimeFetcher;
   const options =
-    httpClient === OutputHttpClient.AXIOS
-      ? 'axiosOptions'
-      : passesFetcher && fetcherInOptions
-        ? `{ ...fetchOptions${FETCHER_OPTION} }`
-        : 'fetchOptions';
+    passesFetcher && fetcherInOptions
+      ? `{ ...fetchOptions${FETCHER_OPTION} }`
+      : `${getHttpClientOptions(httpClient).name}Options`;
   const fetcherArg = passesFetcher && !fetcherInOptions ? ', fetcherFn' : '';
 
   // For Angular mutators with hasSecondArg, pass http (which is injected in inject* fn)
@@ -965,7 +962,7 @@ export const getMutationRequestArgs = (
 };
 
 export const getQueryHeader: ClientHeaderBuilder = (params) => {
-  if (params.output.httpClient === OutputHttpClient.FETCH) {
+  if (isFetchBasedHttpClient(params.output.httpClient)) {
     return generateFetchHeader(params);
   }
 
